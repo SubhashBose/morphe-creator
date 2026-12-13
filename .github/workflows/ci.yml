@@ -63,6 +63,12 @@ jobs:
             args: ""
             # bufferk/morphe-patches has no branding patch: named by custom-patches "Custom app name"
             app_name: mygate Premium
+          - name: spotify
+            app: spotify
+            # spicetify/morphe-patches: 7 of its 8 patches are on by default
+            args: ""
+            # spicetify/morphe-patches has no branding patch: named by custom-patches "Custom app name"
+            app_name: Spotify Premium
     steps:
       - uses: actions/checkout@v4
       - name: Install Java
@@ -134,7 +140,7 @@ jobs:
           # read from the apk's signature block: no Android SDK (apksigner) needed on the runner
           expected=$(printf '%s' "$EXPECTED_CERT_SHA256" | tr -d ': ' | tr 'A-F' 'a-f')
           for apk in morphe-${{ matrix.out || matrix.app }}-*.apk; do
-            sha=$(python3 .github/apk-cert.py "$apk")
+            sha=$(python3 apk-cert.py "$apk")
             echo "$apk signing certificate SHA-256: $sha"
             echo "**$apk** signing certificate SHA-256: \`$sha\`" >> "$GITHUB_STEP_SUMMARY"
             if [ -n "$expected" ] && [ "$sha" != "$expected" ]; then
