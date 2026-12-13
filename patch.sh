@@ -9,8 +9,9 @@
 #
 #   what_to_patch     youtube (default) | youtube-music | google-photos | reddit | mygate | spotify | custom
 #                     (the apps are in APPS below)
-#   apk_version       stock app version to patch. Default: the newest version that is both
-#                     supported by the patches and uploaded to the stock APK release.
+#   apk_version       stock app version to patch. Default: the newest version the patches
+#                     support, from the stock APK release, else fetched with apkget; if
+#                     neither has it, the newest uploaded version the patches support.
 #   apk_filename      local stock APK (.apk/.apkm/.xapk/.apks). Required for "custom";
 #                     for other apps it skips the download and the version lookup.
 #   apk_repo          GitHub repo whose releases hold the stock APKs, one release per app,
@@ -34,8 +35,8 @@
 #                     it exists. "none" turns it off.
 #   app_name          launcher name, set by the "Custom app name" patch in custom-patches/
 #                     (for apps whose bundle has no "Custom branding" patch, e.g. google-photos)
-#   apkget            auto (default) | 0. auto: when no supported version is uploaded to the
-#                     stock APK release (or the given apk_version is not), fetch it from
+#   apkget            auto (default) | 0. auto: when the newest supported version (or the given
+#                     apk_version) is not uploaded to the stock APK release, fetch it from
 #                     unofficial mirrors with apkget (github.com/igolaizola/apkget) and use it
 #                     only if it is signed by the app's publisher (PUBLISHER_CERTS below).
 #                     Needs python3 and unzip. 0: only use uploaded APKs.
@@ -191,14 +192,13 @@ get_patches() {
     [ -f "$bundle_file" ] || download "$url" "$bundle_file"
 }
 
-# supported_versions <bundle> <package>: "<version> <number of patches>" lines, best first:
-# most patches, then newest (Morphe keeps the bundle's order for versions with as many patches).
+# supported_versions <bundle> <package>: "<version> <number of patches>" lines, newest first.
 # Morphe prints "\t<version> [versionCodes: ...] (<n> patches)", the versionCodes part only
 # for some bundles.
 supported_versions() {
     morphe list-versions --patches "$1" -f "$2" 2>&1 |
         awk '/^\t[0-9]/ { n = $0; sub(/.*\(/, "", n); sub(/ patch.*/, "", n); print $1, n }' |
-        sort -k2,2nr -k1,1Vr
+        sort -k1,1Vr
 }
 
 # stock_assets <app>: "<name> <url>" of the stock APKs in the $apk_repo release tagged <app>
@@ -276,31 +276,35 @@ fetch_apk() {
 }
 
 list_versions() {
-    local apps app summary="" line v n use list
+    local apps app summary="" line v n use top list
     setup
     apps=${what_to_patch:-$(app_names)}
-    summary="| App | Patches | Supported versions (best first, number of patches) | Stock APK a build uses |"$'\n'
+    summary="| App | Patches | Supported versions (newest first, number of patches) | Stock APK a build uses |"$'\n'
     summary+="|---|---|---|---|"$'\n'
     for app in $apps; do
         app_info "$app" || die "'$app' is not in APPS, exiting!"
         get_patches "${patches_repo:-$app_patches_repo}" "$patches_tag"
         list=""
         use=""
+        top=""
         assets=$(stock_assets "$app" 2>/dev/null) || assets=""
         out "${YELLOW}$app ($package), $([ -f "${patches_repo:-$app_patches_repo}" ] || echo "${patches_repo:-$app_patches_repo} ")$bundle_tag:${NC}"
         while read -r v n; do
             [ -n "$v" ] || continue
             list+="${list:+, }$v ($n)"
+            [ -n "$top" ] || top=$v
             if [ -z "$use" ] && [ -n "$(asset_for "$v")" ]; then use=$v; fi
             out "    $v  ($n patches)$([ -n "$(asset_for "$v")" ] && echo "  uploaded")"
         done < <(supported_versions "$bundle_file" "$package")
         [ -n "$list" ] || { list="none"; out "    no supported versions"; }
-        if [ -n "$use" ]; then
-            line="$use"
-        elif [ "$list" = none ]; then
+        if [ "$list" = none ]; then
             line="-"
+        elif [ "$use" = "$top" ]; then
+            line="$use"
         elif can_fetch; then
-            line="none uploaded: apkget fetches ${list%% *}"
+            line="$top fetched with apkget, else ${use:-none (nothing supported uploaded)}"
+        elif [ -n "$use" ]; then
+            line="$use"
         elif [ -z "$assets" ]; then
             line="no \`$app\` release in $apk_repo"
         else
@@ -368,14 +372,20 @@ main() {
 
         fetched=""
         if [ -z "$apk_version" ]; then
-            for v in "${supported[@]}"; do
-                [ -n "$(asset_for "$v")" ] && { apk_version=$v; break; }
-            done
-            if [ -z "$apk_version" ] && can_fetch; then
-                # none uploaded: fetch the best supported version a mirror has (3 tries at most)
-                for v in "${supported[@]:0:3}"; do
-                    fetch_apk "$v" && { apk_version=$v; fetched=1; break; }
+            # 1. the newest supported version, uploaded  2. else fetched with apkget
+            # 3. else the newest uploaded version the patches support
+            newest=${supported[0]}
+            if [ -n "$(asset_for "$newest")" ]; then
+                apk_version=$newest
+            elif can_fetch && fetch_apk "$newest"; then
+                apk_version=$newest
+                fetched=1
+            else
+                for v in "${supported[@]:1}"; do
+                    [ -n "$(asset_for "$v")" ] && { apk_version=$v; break; }
                 done
+                [ -z "$apk_version" ] ||
+                    out "${RED}$apk_prefix-$newest is not uploaded$(can_fetch && echo " and apkget could not fetch it"): using the uploaded $apk_version${NC}"
             fi
             if [ -z "$apk_version" ]; then
                 out "${RED}none of the supported $what_to_patch versions is uploaded to https://github.com/$apk_repo/releases/tag/$what_to_patch${NC}"

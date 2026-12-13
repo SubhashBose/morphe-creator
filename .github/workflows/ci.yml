@@ -8,7 +8,8 @@ on:
       versions:
         description: >-
           Stock versions to build, per app, e.g. "mygate=7.42.0 youtube=21.40.1".
-          Apps not listed use the newest supported uploaded version.
+          Apps not listed use the newest supported version (uploaded, else apkget,
+          else the newest supported uploaded one).
         type: string
         default: ''
       force:

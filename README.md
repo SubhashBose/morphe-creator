@@ -8,9 +8,10 @@ on GitHub Actions or by hand.
 
 1. downloads the latest Morphe CLI (`morphe-desktop-*-all.jar`) and patches bundle (`.mpp`)
 2. asks the bundle which app versions it supports (`list-versions`)
-3. downloads the newest supported stock apk from this repo's releases
-   (release tag = app name, asset `<App>-<version>.apk` or `.apkm`) and refuses
-   unsupported versions unless `force=1`
+3. picks the newest version the bundle supports and downloads that stock apk from this
+   repo's releases (release tag = app name, asset `<App>-<version>.apk` or `.apkm`); if it
+   is not uploaded, fetches it with apkget; if that fails too, uses the newest uploaded
+   version the bundle supports. It refuses unsupported versions unless `force=1`
 4. checks that every patch named in `-e`/`-d` exists, then patches and signs the apk:
    `morphe-<app>-<version>.apk`
 
@@ -41,7 +42,7 @@ prefix, patches repo). A row added there can be patched and is listed by `--list
 | variable | default | meaning |
 |---|---|---|
 | `what_to_patch` | `youtube` | `youtube`, `youtube-music`, `google-photos`, `reddit`, `mygate`, `spotify` or `custom` |
-| `apk_version` | newest supported + uploaded | stock version to patch |
+| `apk_version` | newest supported: uploaded, else apkget, else the newest supported uploaded one | stock version to patch |
 | `apk_filename` | | local stock apk/apkm/xapk/apks; needed for `custom`, skips the download otherwise |
 | `apk_repo` | `$GITHUB_REPOSITORY` or `SubhashBose/morphe-creator` | repo whose releases hold the stock apks |
 | `patches_repo` | from the `APPS` table: `MorpheApp/morphe-patches`, `RookieEnough/De-Vanced` (photos), `bufferk/morphe-patches` (mygate), `spicetify/morphe-patches` (spotify) | GitHub repo of the `.mpp` bundle, or a local `.mpp` file |
@@ -52,7 +53,7 @@ prefix, patches repo). A row added there can be patched and is listed by `--list
 | `additional_args` | | extra `morphe patch` arguments |
 | `app_name` | | launcher name via our **Custom app name** patch (for apps without **Custom branding**, e.g. photos; needs a JDK) |
 | `defaults_file` | `default-settings/<app>.txt` if it exists | in-app setting defaults, see below; `none` = off |
-| `apkget` | `auto` | `auto`: fetch a supported version that is not uploaded with apkget (see below); `0`: only uploaded apks |
+| `apkget` | `auto` | `auto`: fetch the newest supported version with apkget when it is not uploaded (see below); `0`: only uploaded apks |
 | `GITHUB_TOKEN` | | avoids GitHub API rate limits |
 | `MORPHE_DATA_DIR` | `./morphe-data` | Morphe's data folder (default keystore, temp files) |
 
@@ -97,7 +98,7 @@ app keeps your value. Use `defaults_file=path/to/file.txt` for another file, or
 - **CI** (`ci.yml`): builds youtube, youtube-black, youtube-music, google-photos, mygate and spotify
   and downloads [MicroG-RE](https://github.com/MorpheApp/MicroG-RE).
   "Run workflow" has two optional inputs: **versions**, stock versions per app such as
-  `mygate=7.42.0 youtube=21.40.1` (other apps build their newest supported uploaded version),
+  `mygate=7.42.0 youtube=21.40.1` (other apps build their newest supported version, see `apk_version`),
   and **force**, to patch versions the bundle does not support. A forced build is not
   guaranteed to work: patches that do not find their code in that version fail or do less.
   Secret `REVANCED_CREATOR_KEYSTORE` = base64 of the signing keystore (alias `alias`,
@@ -117,9 +118,15 @@ The CI log lists the supported versions when none is uploaded.
 
 ### Fetching missing stock apks (apkget)
 
-If no supported version is uploaded (or the requested `apk_version` is not), `patch.sh`
-fetches it with [apkget](https://github.com/igolaizola/apkget) from unofficial mirrors
-(APKPure, APKCombo, Uptodown, APKMirror, …): the best supported version first, up to three.
+Without `apk_version`, `patch.sh` patches the newest version the bundle supports:
+
+1. that version, if it is uploaded to the app's release;
+2. else that version fetched with [apkget](https://github.com/igolaizola/apkget) from
+   unofficial mirrors (APKPure, APKCombo, Uptodown, APKMirror, …);
+3. else the newest uploaded version the bundle supports (older, but known to work);
+4. else it stops (with `force=1`: patches the newest uploaded apk anyway).
+
+A requested `apk_version` that is not uploaded is fetched the same way.
 It uses the download only if it is signed by the app's publisher: the certificate SHA-256 in
 `PUBLISHER_CERTS` in `patch.sh` (read it from a stock apk with `python3 apk-cert.py <file>`),
 so a modified apk is rejected. Apps without a certificate there (reddit) are never fetched.
