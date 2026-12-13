@@ -7,7 +7,7 @@
 #
 # Settings (all optional, pass as environment variables):
 #
-#   what_to_patch     youtube (default) | youtube-music | google-photos | reddit | mygate | custom
+#   what_to_patch     youtube (default) | youtube-music | google-photos | reddit | mygate | spotify | custom
 #                     (the apps are in APPS below)
 #   apk_version       stock app version to patch. Default: the newest version that is both
 #                     supported by the patches and uploaded to the stock APK release.
@@ -34,6 +34,11 @@
 #                     it exists. "none" turns it off.
 #   app_name          launcher name, set by the "Custom app name" patch in custom-patches/
 #                     (for apps whose bundle has no "Custom branding" patch, e.g. google-photos)
+#   apkget            auto (default) | 0. auto: when no supported version is uploaded to the
+#                     stock APK release (or the given apk_version is not), fetch it from
+#                     unofficial mirrors with apkget (github.com/igolaizola/apkget) and use it
+#                     only if it is signed by the app's publisher (PUBLISHER_CERTS below).
+#                     Needs python3 and unzip. 0: only use uploaded APKs.
 #   GITHUB_TOKEN      optional, avoids GitHub API rate limits
 #   MORPHE_DATA_DIR   Morphe data folder (keystore, temp files). Default: ./morphe-data
 #
@@ -55,6 +60,28 @@ youtube-music  com.google.android.apps.youtube.music  YouTube-Music  MorpheApp/m
 google-photos  com.google.android.apps.photos         Google-Photos  RookieEnough/De-Vanced
 reddit         com.reddit.frontpage                   Reddit         MorpheApp/morphe-patches
 mygate         com.mygate.user                        mygate         bufferk/morphe-patches
+spotify        com.spotify.music                      Spotify        spicetify/morphe-patches
+"
+
+# SHA-256 of each app's publisher signing certificate. An APK fetched with apkget from an
+# unofficial mirror is used only if it is signed with it, so a modified APK is rejected.
+# An app without a line here is never fetched (only uploaded APKs are used).
+# Read it from a stock APK with: python3 apk-cert.py <apk or apks/xapk/apkm>
+PUBLISHER_CERTS="
+com.google.android.youtube             3d7a1223019aa39d9ea0e3436ab7c0896bfb4fb679f4de5fe7c23f326c8f994a
+com.google.android.apps.youtube.music  a2a1ad7ba7f41dfca4514e2afeb90691719af6d0fdbed4b09bbf0ed897701ceb
+com.google.android.apps.photos         3d7a1223019aa39d9ea0e3436ab7c0896bfb4fb679f4de5fe7c23f326c8f994a
+com.mygate.user                        50639f303e2376ba70ed5445f97fa08221e9abbe1ee2bde56ea58d953ac2d3c6
+com.spotify.music                      6505b181933344f93893d586e399b94616183f04349cb572a9e81a3335e28ffd
+"
+
+# apkget release used when it is not installed, and the SHA-256 of its zip per platform
+APKGET_VERSION=1.1.0
+APKGET_SHA256="
+linux_amd64  c533795ba5cda60840360839972f185951c80da27ed7e09bbbf6f4b32ec6d6b6
+linux_arm64  67417750b5770a50377f8673853336371af234468c22426bbfe4de3b936f9c3e
+macos_amd64  8047bcdf304626a8507eef2e1e8f9ec672d7edf1f06679d136de0e863e546c93
+macos_arm64  86e90ec7229218c2e7f2f5f28d2f2d85875a33406e2f812081f19c8944789d9d
 "
 
 RED='\033[0;31m'
@@ -117,11 +144,15 @@ morphe() { java -jar "$cli_file" "$@"; }
 
 app_names() { awk 'NF { print $1 }' <<<"$APPS"; }
 
-# app_info <app>: sets package, apk_prefix, app_patches_repo; fails for an unknown app
+# app_info <app>: sets package, apk_prefix, app_patches_repo, app_cert; fails for an unknown app
 app_info() {
     read -r _ package apk_prefix app_patches_repo < <(awk -v a="$1" '$1 == a' <<<"$APPS") &&
-        [ -n "$package" ]
+        [ -n "$package" ] || return 1
+    app_cert=$(awk -v p="$package" '$1 == p { print $2 }' <<<"$PUBLISHER_CERTS")
 }
+
+# whether a missing stock APK of this app may be fetched with apkget
+can_fetch() { [ "${apkget:-auto}" != 0 ] && [ -n "$app_cert" ]; }
 
 setup() {
     : "${apk_repo:=${GITHUB_REPOSITORY:-SubhashBose/morphe-creator}}"
@@ -185,6 +216,65 @@ uploaded_versions() { # from $assets, for $apk_prefix, oldest first
         n = substr($1, length(p) + 1); sub(/\.[a-z]+$/, "", n); print n }' <<<"$assets" | sort -uV
 }
 
+# ensure_apkget: sets apkget_bin, from PATH or the pinned release (hash checked)
+ensure_apkget() {
+    local os arch platform zip want got
+    [ -n "$apkget_bin" ] && return
+    if command -v apkget >/dev/null; then
+        apkget_bin=$(command -v apkget)
+        return
+    fi
+    case "$(uname -s)" in Linux) os=linux ;; Darwin) os=macos ;; *) return 1 ;; esac
+    case "$(uname -m)" in x86_64 | amd64) arch=amd64 ;; aarch64 | arm64) arch=arm64 ;; *) return 1 ;; esac
+    platform=${os}_$arch
+    want=$(awk -v p="$platform" '$1 == p { print $2 }' <<<"$APKGET_SHA256")
+    [ -n "$want" ] || return 1
+    zip=apkget_${APKGET_VERSION}_$platform.zip
+    [ -f "$zip" ] || download "https://github.com/igolaizola/apkget/releases/download/v$APKGET_VERSION/$zip" "$zip" ||
+        return 1
+    got=$( (sha256sum "$zip" 2>/dev/null || shasum -a 256 "$zip") | awk '{ print $1 }')
+    if [ "$got" != "$want" ]; then
+        out "${RED}$zip has SHA-256 $got, expected $want: not using it${NC}"
+        rm -f "$zip"
+        return 1
+    fi
+    mkdir -p "apkget-$APKGET_VERSION"
+    unzip -oq "$zip" apkget -d "apkget-$APKGET_VERSION" || return 1
+    apkget_bin=$PWD/apkget-$APKGET_VERSION/apkget
+    chmod +x "$apkget_bin"
+}
+
+# fetch_apk <version>: downloads $package <version> with apkget from unofficial mirrors and
+# keeps it as $apk_prefix-<version>.<ext> only if the publisher signed it (sets apk_filename)
+fetch_apk() {
+    local v=$1 dir path cert
+    command -v python3 >/dev/null || { out "${RED}apkget fallback needs python3${NC}"; return 1; }
+    command -v unzip >/dev/null || command -v apkget >/dev/null ||
+        { out "${RED}apkget fallback needs unzip${NC}"; return 1; }
+    ensure_apkget || { out "${RED}apkget is not available for this system${NC}"; return 1; }
+    out "${BLUE}fetching $package $v with apkget (unofficial mirrors)${NC}"
+    dir=$(mktemp -d)
+    if ! path=$("$apkget_bin" -output "$dir" -version "$v" "$package" | tail -n1) || [ ! -f "$path" ]; then
+        out "${RED}apkget could not fetch $package $v${NC}"
+        rm -rf "$dir"
+        return 1
+    fi
+    if ! cert=$(python3 "$script_dir/apk-cert.py" "$path"); then
+        out "${RED}$(basename "$path") from apkget has no APK signature: rejected${NC}"
+        rm -rf "$dir"
+        return 1
+    fi
+    if [ "$cert" != "$app_cert" ]; then
+        out "${RED}$(basename "$path") from apkget is signed with $cert, not the publisher's $app_cert: rejected${NC}"
+        rm -rf "$dir"
+        return 1
+    fi
+    apk_filename=$apk_prefix-$v.${path##*.}
+    mv "$path" "$apk_filename"
+    rm -rf "$dir"
+    out "${YELLOW}fetched        : $apk_filename (signed by the publisher)${NC}"
+}
+
 list_versions() {
     local apps app summary="" line v n use list
     setup
@@ -209,6 +299,8 @@ list_versions() {
             line="$use"
         elif [ "$list" = none ]; then
             line="-"
+        elif can_fetch; then
+            line="none uploaded: apkget fetches ${list%% *}"
         elif [ -z "$assets" ]; then
             line="no \`$app\` release in $apk_repo"
         else
@@ -230,6 +322,7 @@ main() {
     fi
     [ $# -eq 0 ] || die "unknown argument '$1' (settings are environment variables, see the top of patch.sh), exiting!"
 
+    script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || true)
     : "${what_to_patch:=youtube}"
     if [ "$what_to_patch" = custom ]; then
         package=
@@ -266,14 +359,24 @@ main() {
         out "${YELLOW}supported      : ${supported[*]}${NC}"
 
         # stock apks uploaded to $apk_repo, release tag = $what_to_patch
-        assets=$(stock_assets "$what_to_patch") ||
-            die "getting stock apks from $apk_repo release '$what_to_patch' failed, exiting!"
+        if ! assets=$(stock_assets "$what_to_patch"); then
+            can_fetch || die "getting stock apks from $apk_repo release '$what_to_patch' failed, exiting!"
+            out "${RED}no stock apks from $apk_repo release '$what_to_patch'${NC}"
+            assets=""
+        fi
         available=$(uploaded_versions)
 
+        fetched=""
         if [ -z "$apk_version" ]; then
             for v in "${supported[@]}"; do
                 [ -n "$(asset_for "$v")" ] && { apk_version=$v; break; }
             done
+            if [ -z "$apk_version" ] && can_fetch; then
+                # none uploaded: fetch the best supported version a mirror has (3 tries at most)
+                for v in "${supported[@]:0:3}"; do
+                    fetch_apk "$v" && { apk_version=$v; fetched=1; break; }
+                done
+            fi
             if [ -z "$apk_version" ]; then
                 out "${RED}none of the supported $what_to_patch versions is uploaded to https://github.com/$apk_repo/releases/tag/$what_to_patch${NC}"
                 out "${RED}  supported : ${supported[*]}${NC}"
@@ -291,10 +394,16 @@ main() {
             force_args=(--force)
         fi
 
-        read -r apk_name apk_url < <(asset_for "$apk_version") ||
-            die "$apk_prefix-$apk_version is not uploaded to $apk_repo release '$what_to_patch', exiting!"
-        apk_filename=$apk_name
-        [ -f "$apk_filename" ] || download "$apk_url" "$apk_filename"
+        if [ -z "$fetched" ]; then
+            if read -r apk_name apk_url < <(asset_for "$apk_version"); then
+                apk_filename=$apk_name
+                [ -f "$apk_filename" ] || download "$apk_url" "$apk_filename"
+            elif can_fetch && fetch_apk "$apk_version"; then
+                fetched=1
+            else
+                die "$apk_prefix-$apk_version is not uploaded to $apk_repo release '$what_to_patch'$(can_fetch && echo " and apkget could not fetch it"), exiting!"
+            fi
+        fi
     fi
     out "${YELLOW}$what_to_patch version to be patched : $apk_version${NC}"
 
@@ -306,7 +415,6 @@ main() {
 
     ## custom patches bundle (custom-patches/): "Default settings" and "Custom app name"
     custom_args=()
-    script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || true)
     if [ -z "$defaults_file" ] && [ -f "$script_dir/default-settings/$what_to_patch.txt" ]; then
         defaults_file=$script_dir/default-settings/$what_to_patch.txt
     fi
@@ -343,11 +451,17 @@ main() {
     [ -f "$output_apk" ] || die "patching failed, $output_apk was not created!"
     # Morphe patches any apk, even a wrong one (with no patches), so check what it patched
     apk_package=$(sed -n 's/.*Filtering patches for \([^ ]*\) v.*/\1/p' "$patch_log" | head -1)
+    patched_version=$(sed -n 's/.*Filtering patches for [^ ]* v\(.*\)\.\.\..*/\1/p' "$patch_log" | head -1)
     applied=$(sed -n 's/.*Applying \([0-9]*\) patches.*/\1/p' "$patch_log" | head -1)
     rm -f "$patch_log"
     if [ -n "$package" ] && [ -n "$apk_package" ] && [ "$apk_package" != "$package" ]; then
         rm -f "$output_apk"
         die "$apk_filename is $apk_package, not $what_to_patch ($package): upload the right apk, exiting!"
+    fi
+    # a mirror may serve another version than the one asked for
+    if [ -n "$fetched" ] && [ -n "$patched_version" ] && [ "$patched_version" != "$apk_version" ]; then
+        rm -f "$output_apk" "$apk_filename"
+        die "apkget fetched $patched_version instead of $apk_version, exiting!"
     fi
     if [ "$applied" = 0 ]; then
         rm -f "$output_apk"

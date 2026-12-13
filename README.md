@@ -1,6 +1,6 @@
 # morphe-creator
 
-Builds patched YouTube, YouTube Music, Google Photos and MyGate apks with the
+Builds patched YouTube, YouTube Music, Google Photos, MyGate and Spotify apks with the
 [Morphe CLI](https://github.com/MorpheApp/morphe-desktop) and Morphe patch bundles,
 on GitHub Actions or by hand.
 
@@ -40,11 +40,11 @@ prefix, patches repo). A row added there can be patched and is listed by `--list
 
 | variable | default | meaning |
 |---|---|---|
-| `what_to_patch` | `youtube` | `youtube`, `youtube-music`, `google-photos`, `reddit`, `mygate` or `custom` |
+| `what_to_patch` | `youtube` | `youtube`, `youtube-music`, `google-photos`, `reddit`, `mygate`, `spotify` or `custom` |
 | `apk_version` | newest supported + uploaded | stock version to patch |
 | `apk_filename` | | local stock apk/apkm/xapk/apks; needed for `custom`, skips the download otherwise |
 | `apk_repo` | `$GITHUB_REPOSITORY` or `SubhashBose/morphe-creator` | repo whose releases hold the stock apks |
-| `patches_repo` | from the `APPS` table: `MorpheApp/morphe-patches`, `RookieEnough/De-Vanced` (photos), `bufferk/morphe-patches` (mygate) | GitHub repo of the `.mpp` bundle, or a local `.mpp` file |
+| `patches_repo` | from the `APPS` table: `MorpheApp/morphe-patches`, `RookieEnough/De-Vanced` (photos), `bufferk/morphe-patches` (mygate), `spicetify/morphe-patches` (spotify) | GitHub repo of the `.mpp` bundle, or a local `.mpp` file |
 | `patches_tag`, `cli_tag` | latest release | pin a patches / CLI release tag, e.g. `v2.5.0` |
 | `force` | `0` | `1` = patch a version the bundle does not support: `apk_version`, a local `apk_filename`, or else the newest uploaded apk |
 | `output_name` | `<app>` | name in the output file `morphe-<name>-<version>.apk`, e.g. `yt-music` |
@@ -52,6 +52,7 @@ prefix, patches repo). A row added there can be patched and is listed by `--list
 | `additional_args` | | extra `morphe patch` arguments |
 | `app_name` | | launcher name via our **Custom app name** patch (for apps without **Custom branding**, e.g. photos; needs a JDK) |
 | `defaults_file` | `default-settings/<app>.txt` if it exists | in-app setting defaults, see below; `none` = off |
+| `apkget` | `auto` | `auto`: fetch a supported version that is not uploaded with apkget (see below); `0`: only uploaded apks |
 | `GITHUB_TOKEN` | | avoids GitHub API rate limits |
 | `MORPHE_DATA_DIR` | `./morphe-data` | Morphe's data folder (default keystore, temp files) |
 
@@ -93,7 +94,7 @@ app keeps your value. Use `defaults_file=path/to/file.txt` for another file, or
 
 ## GitHub Actions
 
-- **CI** (`ci.yml`): builds youtube, youtube-black, youtube-music, google-photos and mygate
+- **CI** (`ci.yml`): builds youtube, youtube-black, youtube-music, google-photos, mygate and spotify
   and downloads [MicroG-RE](https://github.com/MorpheApp/MicroG-RE).
   "Run workflow" has two optional inputs: **versions**, stock versions per app such as
   `mygate=7.42.0 youtube=21.40.1` (other apps build their newest supported uploaded version),
@@ -110,6 +111,21 @@ app keeps your value. Use `defaults_file=path/to/file.txt` for another file, or
 
 When the bundle moves to a new app version, upload the stock apk
 (`YouTube-<version>.apk`, `YouTube-Music-<version>.apk`, `Google-Photos-<version>.apk`,
-`mygate-<version>.apk`, or `.apkm`) to the release tagged `youtube`, `youtube-music`,
-`google-photos` or `mygate`. `patch.sh` stops if the apk is a different app than expected.
+`mygate-<version>.apk`, `Spotify-<version>.apk`, or `.apkm`) to the release tagged `youtube`,
+`youtube-music`, `google-photos`, `mygate` or `spotify`. `patch.sh` stops if the apk is a different app than expected.
 The CI log lists the supported versions when none is uploaded.
+
+### Fetching missing stock apks (apkget)
+
+If no supported version is uploaded (or the requested `apk_version` is not), `patch.sh`
+fetches it with [apkget](https://github.com/igolaizola/apkget) from unofficial mirrors
+(APKPure, APKCombo, Uptodown, APKMirror, …): the best supported version first, up to three.
+It uses the download only if it is signed by the app's publisher: the certificate SHA-256 in
+`PUBLISHER_CERTS` in `patch.sh` (read it from a stock apk with `python3 apk-cert.py <file>`),
+so a modified apk is rejected. Apps without a certificate there (reddit) are never fetched.
+A mirror that serves another version than asked for stops the build.
+
+apkget is used from `PATH`, or v1.1.0 is downloaded and checked against the SHA-256 pinned in
+`patch.sh`. It needs `python3` and `unzip`. The mirrors often block servers such as GitHub
+Actions, so a fetch can fail: uploading the stock apk stays the reliable way. `apkget=0`
+turns the fallback off.

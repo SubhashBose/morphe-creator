@@ -3,7 +3,7 @@ pipeline:
     group: build
     image: alpine:latest
     commands:
-      - apk add bash curl jq openjdk21-jre-headless
+      - apk add bash curl jq openjdk21-jre-headless python3 unzip
       - bash patch.sh
   publish:
     image: woodpeckerci/plugin-gitea-release
@@ -28,3 +28,4 @@ matrix:
     - google-photos
     - reddit
     - mygate
+    - spotify

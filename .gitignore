@@ -8,6 +8,8 @@ morphe*.keystore
 *aapt2*
 options.toml
 morphe-data/
+apkget-*/
+apkget_*.zip
 *.mpp
 *.apkm
 *.part
