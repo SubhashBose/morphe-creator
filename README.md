@@ -121,7 +121,7 @@ The CI log lists the supported versions when none is uploaded.
 Without `apk_version`, `patch.sh` patches the newest version the bundle supports:
 
 1. that version, if it is uploaded to the app's release;
-2. else that version fetched with [apkget](https://github.com/igolaizola/apkget) from
+2. else that version fetched with [apkget](https://github.com/SubhashBose/apkget) (a fork of igolaizola/apkget with an Uptodown fix) from
    unofficial mirrors (APKPure, APKCombo, Uptodown, APKMirror, …);
 3. else the newest uploaded version the bundle supports (older, but known to work);
 4. else it stops (with `force=1`: patches the newest uploaded apk anyway).
@@ -132,7 +132,7 @@ It uses the download only if it is signed by the app's publisher: the certificat
 so a modified apk is rejected. Apps without a certificate there (reddit) are never fetched.
 A mirror that serves another version than asked for stops the build.
 
-apkget is used from `PATH`, or v1.1.0 is downloaded and checked against the SHA-256 pinned in
-`patch.sh`. It needs `python3` and `unzip`. The mirrors often block servers such as GitHub
+apkget is used from `PATH`, or else the latest `SubhashBose/apkget` release is downloaded
+(`APKGET_REPO` in `patch.sh`) and its zip checked against the release's checksums file. It needs `python3` and `unzip`. The mirrors often block servers such as GitHub
 Actions, so a fetch can fail: uploading the stock apk stays the reliable way. `apkget=0`
 turns the fallback off.

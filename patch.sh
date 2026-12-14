@@ -37,7 +37,7 @@
 #                     (for apps whose bundle has no "Custom branding" patch, e.g. google-photos)
 #   apkget            auto (default) | 0. auto: when the newest supported version (or the given
 #                     apk_version) is not uploaded to the stock APK release, fetch it from
-#                     unofficial mirrors with apkget (github.com/igolaizola/apkget) and use it
+#                     unofficial mirrors with apkget (github.com/SubhashBose/apkget) and use it
 #                     only if it is signed by the app's publisher (PUBLISHER_CERTS below).
 #                     Needs python3 and unzip. 0: only use uploaded APKs.
 #   GITHUB_TOKEN      optional, avoids GitHub API rate limits
@@ -76,14 +76,8 @@ com.mygate.user                        50639f303e2376ba70ed5445f97fa08221e9abbe1
 com.spotify.music                      6505b181933344f93893d586e399b94616183f04349cb572a9e81a3335e28ffd
 "
 
-# apkget release used when it is not installed, and the SHA-256 of its zip per platform
-APKGET_VERSION=1.1.0
-APKGET_SHA256="
-linux_amd64  c533795ba5cda60840360839972f185951c80da27ed7e09bbbf6f4b32ec6d6b6
-linux_arm64  67417750b5770a50377f8673853336371af234468c22426bbfe4de3b936f9c3e
-macos_amd64  8047bcdf304626a8507eef2e1e8f9ec672d7edf1f06679d136de0e863e546c93
-macos_arm64  86e90ec7229218c2e7f2f5f28d2f2d85875a33406e2f812081f19c8944789d9d
-"
+# repo whose latest release provides apkget when it is not installed
+APKGET_REPO=SubhashBose/apkget
 
 RED='\033[0;31m'
 YELLOW='\033[1;33m'
@@ -216,9 +210,10 @@ uploaded_versions() { # from $assets, for $apk_prefix, oldest first
         n = substr($1, length(p) + 1); sub(/\.[a-z]+$/, "", n); print n }' <<<"$assets" | sort -uV
 }
 
-# ensure_apkget: sets apkget_bin, from PATH or the pinned release (hash checked)
+# ensure_apkget: sets apkget_bin, from PATH or the latest $APKGET_REPO release; its zip must
+# match the release's checksums file (catches broken downloads)
 ensure_apkget() {
-    local os arch platform zip want got
+    local os arch platform rel tag url sums_url zip dir want got
     [ -n "$apkget_bin" ] && return
     if command -v apkget >/dev/null; then
         apkget_bin=$(command -v apkget)
@@ -227,21 +222,36 @@ ensure_apkget() {
     case "$(uname -s)" in Linux) os=linux ;; Darwin) os=macos ;; *) return 1 ;; esac
     case "$(uname -m)" in x86_64 | amd64) arch=amd64 ;; aarch64 | arm64) arch=arm64 ;; *) return 1 ;; esac
     platform=${os}_$arch
-    want=$(awk -v p="$platform" '$1 == p { print $2 }' <<<"$APKGET_SHA256")
-    [ -n "$want" ] || return 1
-    zip=apkget_${APKGET_VERSION}_$platform.zip
-    [ -f "$zip" ] || download "https://github.com/igolaizola/apkget/releases/download/v$APKGET_VERSION/$zip" "$zip" ||
+    rel=$(gh_api "repos/$APKGET_REPO/releases/latest") ||
+        { out "${RED}getting the latest $APKGET_REPO release failed${NC}"; return 1; }
+    tag=$(jq -r '.tag_name' <<<"$rel")
+    url=$(jq -r --arg z "_$platform.zip" \
+        '[.assets[] | select(.name | endswith($z))][0].browser_download_url // empty' <<<"$rel")
+    sums_url=$(jq -r \
+        '[.assets[] | select(.name | endswith("_checksums.txt"))][0].browser_download_url // empty' <<<"$rel")
+    if [ -z "$url" ] || [ -z "$sums_url" ]; then
+        out "${RED}$APKGET_REPO $tag has no $platform zip or no checksums file${NC}"
         return 1
+    fi
+    zip=${url##*/}
+    dir=apkget-${tag#v}
+    out "${YELLOW}apkget         : $APKGET_REPO $tag${NC}"
+    # unpacked only after its checksum matched, so a folder from an earlier run is good
+    if [ -x "$dir/apkget" ]; then
+        apkget_bin=$PWD/$dir/apkget
+        return
+    fi
+    [ -f "$zip" ] || download "$url" "$zip" || return 1
+    want=$(curl -fsSL --retry 3 "$sums_url" | awk -v z="$zip" '$2 == z { print $1 }')
     got=$( (sha256sum "$zip" 2>/dev/null || shasum -a 256 "$zip") | awk '{ print $1 }')
-    if [ "$got" != "$want" ]; then
-        out "${RED}$zip has SHA-256 $got, expected $want: not using it${NC}"
+    if [ -z "$want" ] || [ "$got" != "$want" ]; then
+        out "${RED}$zip has SHA-256 $got, the release's checksums file says '${want:-nothing}': not using it${NC}"
         rm -f "$zip"
         return 1
     fi
-    mkdir -p "apkget-$APKGET_VERSION"
-    unzip -oq "$zip" apkget -d "apkget-$APKGET_VERSION" || return 1
-    apkget_bin=$PWD/apkget-$APKGET_VERSION/apkget
-    chmod +x "$apkget_bin"
+    rm -rf "$dir.part" "$dir"
+    unzip -oq "$zip" apkget -d "$dir.part" && chmod +x "$dir.part/apkget" && mv "$dir.part" "$dir" || return 1
+    apkget_bin=$PWD/$dir/apkget
 }
 
 # fetch_apk <version>: downloads $package <version> with apkget from unofficial mirrors and
